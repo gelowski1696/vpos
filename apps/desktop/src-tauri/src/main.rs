@@ -1,7 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use chrono::Utc;
-use rusqlite::{params, Connection};
+use rusqlite::{backup::Backup, params, Connection};
+use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -959,6 +960,87 @@ fn desktop_reset_local_data(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_backup(conn: &Connection) -> Result<(), String> {
+    let integrity: String = conn
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .map_err(|err| err.to_string())?;
+    if integrity != "ok" {
+        return Err("The selected backup is damaged.".to_string());
+    }
+    for table in ["app_meta", "outbox_items", "sales_local", "master_data_local"] {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                params![table],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        if exists != 1 {
+            return Err("The selected file is not a VPOS Desktop backup.".to_string());
+        }
+    }
+    for query in [
+        "SELECT key, value, updated_at FROM app_meta LIMIT 0",
+        "SELECT id, entity, action, payload, idempotency_key, status, retry_count, last_error, created_at, updated_at FROM outbox_items LIMIT 0",
+        "SELECT id, payload, sync_status, receipt_number, created_at, updated_at FROM sales_local LIMIT 0",
+        "SELECT entity, record_id, payload, updated_at FROM master_data_local LIMIT 0",
+    ] {
+        conn.prepare(query)
+            .map_err(|_| "The selected file has an incompatible VPOS Desktop schema.".to_string())?;
+    }
+    let state: String = conn
+        .query_row(
+            "SELECT value FROM app_meta WHERE key = ?1",
+            params![STATE_KEY],
+            |row| row.get(0),
+        )
+        .map_err(|_| "The selected backup has no desktop setup data.".to_string())?;
+    serde_json::from_str::<DesktopAppStatePayload>(&state)
+        .map_err(|_| "The selected backup has invalid desktop setup data.".to_string())?;
+    Ok(())
+}
+
+fn copy_database(source: &Connection, destination: &mut Connection) -> Result<(), String> {
+    let backup = Backup::new(source, destination).map_err(|err| err.to_string())?;
+    backup
+        .run_to_completion(100, Duration::from_millis(50), None)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn desktop_backup_local_data(app: AppHandle, path: String) -> Result<(), String> {
+    let selected = PathBuf::from(path);
+    if selected == db_path(&app)? {
+        return Err("Choose a different file for the backup.".to_string());
+    }
+    let source = connection(&app)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&selected)
+        .map_err(|err| format!("Unable to create backup file (choose a new filename): {err}"))?;
+    let mut destination = Connection::open_with_flags(
+        &selected,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE,
+    )
+    .map_err(|err| err.to_string())?;
+    copy_database(&source, &mut destination)?;
+    validate_backup(&destination)
+}
+
+#[tauri::command]
+fn desktop_restore_local_data(app: AppHandle, path: String) -> Result<(), String> {
+    let selected = PathBuf::from(path);
+    if selected == db_path(&app)? {
+        return Err("Choose a backup file outside the live data directory.".to_string());
+    }
+    let source = Connection::open_with_flags(&selected, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|err| err.to_string())?;
+    validate_backup(&source)?;
+    let mut destination = connection(&app)?;
+    copy_database(&source, &mut destination)
+}
+
 #[tauri::command]
 fn desktop_print_esc_pos(lines: Vec<ReceiptLinePayload>, config: Option<PrinterConfigPayload>) -> Result<(), String> {
     let bytes = build_esc_pos_bytes(&lines);
@@ -1009,6 +1091,37 @@ fn desktop_play_startup_sound() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_roundtrip_restores_local_records_and_rejects_invalid_files() {
+        let mut live = Connection::open_in_memory().unwrap();
+        live.execute_batch(
+            "CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
+             CREATE TABLE outbox_items (id TEXT PRIMARY KEY, entity TEXT, action TEXT, payload TEXT, idempotency_key TEXT, status TEXT, retry_count INTEGER, last_error TEXT, created_at TEXT, updated_at TEXT);
+             CREATE TABLE sales_local (id TEXT PRIMARY KEY, payload TEXT, sync_status TEXT, receipt_number TEXT, created_at TEXT, updated_at TEXT);
+             CREATE TABLE master_data_local (entity TEXT, record_id TEXT, payload TEXT, updated_at TEXT);
+             INSERT INTO outbox_items VALUES ('pending-1', 'sale', 'create', '{}', 'key-1', 'pending', 0, NULL, '', '');
+             INSERT INTO sales_local VALUES ('sale-1', '{}', 'pending', 'R-1', '', '');",
+        )
+        .unwrap();
+        live.execute(
+            "INSERT INTO app_meta VALUES (?1, ?2, '')",
+            params![STATE_KEY, serde_json::to_string(&default_state()).unwrap()],
+        )
+        .unwrap();
+
+        let mut snapshot = Connection::open_in_memory().unwrap();
+        copy_database(&live, &mut snapshot).unwrap();
+        validate_backup(&snapshot).unwrap();
+        live.execute("DELETE FROM sales_local", []).unwrap();
+        copy_database(&snapshot, &mut live).unwrap();
+
+        let sale_count: i64 = live
+            .query_row("SELECT COUNT(*) FROM sales_local", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(sale_count, 1);
+        assert!(validate_backup(&Connection::open_in_memory().unwrap()).is_err());
+    }
 
     #[test]
     fn sale_payload_roundtrip_preserves_lpg_line_flow_fields_and_partial_payment_mode() {
@@ -1146,6 +1259,8 @@ fn main() {
             desktop_update_outbox_payload,
             desktop_delete_outbox_item,
             desktop_reset_local_data,
+            desktop_backup_local_data,
+            desktop_restore_local_data,
             desktop_print_esc_pos,
             desktop_list_printers,
             desktop_play_startup_sound

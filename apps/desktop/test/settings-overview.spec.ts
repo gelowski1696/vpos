@@ -85,6 +85,8 @@ describe('SettingsScreen overview', () => {
     expect(markup).toContain('Walkthrough');
     expect(markup).toContain('Manage Printer Settings');
     expect(markup).toContain('Reset Local Data');
+    expect(markup).toContain('Backup Local Data');
+    expect(markup).toContain('Restore Local Data');
     expect(markup).toContain('Desktop OTA');
     expect(markup).not.toContain('Configure workstation setup, printer paths, receipt layout, security PIN, and desktop maintenance.');
   });

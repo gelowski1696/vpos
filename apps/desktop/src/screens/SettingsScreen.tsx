@@ -8,6 +8,7 @@ import type {
   DesktopSetupState
 } from '../db/schema';
 import { desktopAuthService } from '../services/desktop-auth.service';
+import { desktopBackupService } from '../services/desktop-backup.service';
 import { desktopMasterDataService } from '../services/desktop-master-data.service';
 import { listNativePrinters } from '../services/desktop-printer.bridge';
 import { desktopReceiptService } from '../services/desktop-receipt.service';
@@ -411,6 +412,9 @@ export function SettingsScreen({
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [layoutModalOpen, setLayoutModalOpen] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [restorePath, setRestorePath] = useState<string | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [restoreBusy, setRestoreBusy] = useState(false);
   const [currentPin, setCurrentPin] = useState('');
   const [nextPin, setNextPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
@@ -497,8 +501,12 @@ export function SettingsScreen({
       desktopUi.setLoading({ visible: true, label: 'Clearing local desktop data...' });
       return;
     }
+    if (backupBusy || restoreBusy) {
+      desktopUi.setLoading({ visible: true, label: backupBusy ? 'Saving local backup...' : 'Restoring local backup...' });
+      return;
+    }
     desktopUi.clearLoading();
-  }, [checkingForUpdate, desktopUi, discoveringPrinters, installingUpdate, layoutSaving, pinSaving, resetBusy, saving, savingProfile, signingIn, syncingCatalog, testingPrinter]);
+  }, [backupBusy, checkingForUpdate, desktopUi, discoveringPrinters, installingUpdate, layoutSaving, pinSaving, resetBusy, restoreBusy, saving, savingProfile, signingIn, syncingCatalog, testingPrinter]);
 
   useEffect(() => {
     return () => {
@@ -1156,6 +1164,37 @@ export function SettingsScreen({
     }
   };
 
+  const handleBackupLocalData = async (): Promise<void> => {
+    setBackupBusy(true);
+    try {
+      if (await desktopBackupService.backup()) announce('Local desktop backup saved.', 'success');
+    } catch (error) {
+      announce(`Backup failed: ${String(error)}`, 'error');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleSelectRestoreFile = async (): Promise<void> => {
+    try {
+      setRestorePath(await desktopBackupService.selectRestoreFile());
+    } catch (error) {
+      announce(`Unable to select backup: ${String(error)}`, 'error');
+    }
+  };
+
+  const handleRestoreLocalData = async (): Promise<void> => {
+    if (!restorePath) return;
+    setRestoreBusy(true);
+    try {
+      await desktopBackupService.restore(restorePath);
+      window.location.reload();
+    } catch (error) {
+      announce(`Restore failed: ${String(error)}`, 'error');
+      setRestoreBusy(false);
+    }
+  };
+
   const handleCheckForUpdates = async (): Promise<void> => {
     setCheckingForUpdate(true);
     setUpdateStatus('checking');
@@ -1558,6 +1597,20 @@ export function SettingsScreen({
           title="Reset Local Desktop Data"
           description="Use this only when you want to restart desktop testing from a clean local state."
         >
+          <div className="settings-overview-surface settings-overview-surface--compact">
+            <div className="settings-overview-surface-head">
+              <strong>Backup and Restore</strong>
+              <span>Save all local records to a file, or restore a previous file. Keep backup files private because they include sign-in data.</span>
+            </div>
+            <div className={settingsActionRowClass}>
+              <button className="secondary-btn" type="button" onClick={() => void handleBackupLocalData()} disabled={!desktopBackupService.isAvailable() || backupBusy || restoreBusy || syncBusy}>
+                {backupBusy ? 'Backing up...' : 'Backup Local Data'}
+              </button>
+              <button className="secondary-btn" type="button" onClick={() => void handleSelectRestoreFile()} disabled={!desktopBackupService.isAvailable() || backupBusy || restoreBusy || syncBusy}>
+                Restore Local Data
+              </button>
+            </div>
+          </div>
           <div className="settings-overview-surface settings-overview-surface--compact">
             <div className="settings-overview-surface-head">
               <strong>Clear Local Records</strong>
@@ -2186,6 +2239,33 @@ export function SettingsScreen({
               </button>
               <button className="primary-btn bg-[#b91c1c] border-transparent text-white hover:bg-[#a11a1a]" type="button" onClick={() => void handleResetLocalData()} disabled={resetBusy}>
                 {resetBusy ? 'Resetting...' : 'Confirm Reset'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {restorePath ? (
+        <div className={settingsModalBackdropClass} onClick={() => !restoreBusy && setRestorePath(null)}>
+          <div className={settingsActionModalCardClass} onClick={(event) => event.stopPropagation()}>
+            <div className="desktop-modal-header settings-pin-modal-head">
+              <div>
+                <div className="eyebrow">Device Data</div>
+                <h3>Restore Local Desktop Data</h3>
+              </div>
+              <SettingsModalCloseButton onClick={() => setRestorePath(null)} disabled={restoreBusy} />
+            </div>
+            <div className="desktop-modal-body settings-pin-stack">
+              <p className={settingsHelperClass}>Restore from {restorePath.split(/[\\/]/).pop()}?</p>
+              <div className="sync-banner error">
+                <strong>Current local data will be replaced</strong>
+                <span>Sales, unsynced records, cached branch data, device setup, PIN, and saved sign-in will be replaced. The app will reload afterward.</span>
+              </div>
+            </div>
+            <div className="desktop-modal-footer settings-pin-actions">
+              <button className="secondary-btn" type="button" onClick={() => setRestorePath(null)} disabled={restoreBusy}>Cancel</button>
+              <button className="primary-btn bg-[#b91c1c] border-transparent text-white hover:bg-[#a11a1a]" type="button" onClick={() => void handleRestoreLocalData()} disabled={restoreBusy || syncBusy}>
+                {restoreBusy ? 'Restoring...' : 'Confirm Restore'}
               </button>
             </div>
           </div>
