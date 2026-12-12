@@ -678,7 +678,7 @@ export default function DashboardPage(): React.JSX.Element {
                 { label: 'Net Sales', value: money(summary?.total_sales ?? 0), hint: `${summary?.sale_count ?? 0} sales` },
                 { label: 'Gross Margin', value: pct(summary?.gross_margin_pct ?? 0), hint: `Profit ${money(summary?.gross_profit ?? 0)}` },
                 { label: 'Average Ticket', value: money((summary?.sale_count ?? 0) > 0 ? (summary?.total_sales ?? 0) / (summary?.sale_count ?? 1) : 0), hint: 'Current period' },
-                { label: 'Open Sync Reviews', value: String(syncStats.openReviews), hint: `${syncStats.failedBatches} failed batches` },
+                { label: 'Open Sync Reviews', value: String(syncStats.openReviews), hint: `${syncStats.failedBatches} past batches with rejections` },
                 { label: 'FULL Cylinders', value: qty(fullEmptyRows.reduce((s, r) => s + r.qty_full, 0)), hint: 'LPG full total' },
                 { label: 'EMPTY Cylinders', value: qty(fullEmptyRows.reduce((s, r) => s + r.qty_empty, 0)), hint: 'LPG empty total' },
                 { label: 'Customers w/ Due', value: String(topDueCustomers.length), hint: `${dueSales.filter((s) => s.age > 30).length} overdue` },
@@ -877,7 +877,7 @@ export default function DashboardPage(): React.JSX.Element {
                   <div className="h-3 rounded-full bg-slate-100 dark:bg-slate-700">
                     <div className="h-3 rounded-full bg-emerald-500" style={{ width: `${Math.max(0, Math.min(100, syncStats.successRate))}%` }} />
                   </div>
-                  <p>Push success rate: <span className="font-semibold">{pct(syncStats.successRate)}</span></p>
+                  <p>Historical push success rate: <span className="font-semibold">{pct(syncStats.successRate)}</span></p>
                   <p>Open reviews: <span className="font-semibold">{syncStats.openReviews}</span></p>
                   <p>Past batches with rejections: <span className="font-semibold">{syncStats.failedBatches}</span> | Past rejected items: <span className="font-semibold">{syncStats.rejectedItems}</span></p>
                   <p>Retry signals: <span className="font-semibold">{syncStats.retrySignals}</span></p>
