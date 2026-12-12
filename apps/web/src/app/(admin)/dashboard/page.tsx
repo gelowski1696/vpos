@@ -515,7 +515,6 @@ export default function DashboardPage(): React.JSX.Element {
         })
       });
     }
-    if (syncStats.failedBatches) list.push({ id: 'sync-f', level: 'CRITICAL', title: 'Failed Syncs', desc: `${syncStats.failedBatches} failed batches` });
     if (syncStats.openReviews) list.push({ id: 'sync-r', level: syncStats.openReviews > 5 ? 'CRITICAL' : 'WARNING', title: 'Open Sync Reviews', desc: `${syncStats.openReviews} open review rows` });
     const staleTotal = staleCreatedTransfers.length + staleApprovedTransfers.length;
     if (staleTotal > 0) {
@@ -550,10 +549,6 @@ export default function DashboardPage(): React.JSX.Element {
             details: []
           });
         });
-        continue;
-      }
-      if (alert.id === 'sync-f') {
-        cards.push({ ...alert, title: 'Sync Problem', desc: 'Some updates did not finish sending and need review.' });
         continue;
       }
       if (alert.id === 'sync-r') {
@@ -884,7 +879,7 @@ export default function DashboardPage(): React.JSX.Element {
                   </div>
                   <p>Push success rate: <span className="font-semibold">{pct(syncStats.successRate)}</span></p>
                   <p>Open reviews: <span className="font-semibold">{syncStats.openReviews}</span></p>
-                  <p>Failed batches: <span className="font-semibold">{syncStats.failedBatches}</span> | Rejected items: <span className="font-semibold">{syncStats.rejectedItems}</span></p>
+                  <p>Past batches with rejections: <span className="font-semibold">{syncStats.failedBatches}</span> | Past rejected items: <span className="font-semibold">{syncStats.rejectedItems}</span></p>
                   <p>Retry signals: <span className="font-semibold">{syncStats.retrySignals}</span></p>
                 </div>
               </Card>

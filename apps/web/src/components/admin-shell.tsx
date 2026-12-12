@@ -33,6 +33,7 @@ type ThemeMode = 'light' | 'dark';
 
 type BrandingTheme = {
   companyName: string;
+  tenantName?: string;
   primaryColor: string;
   secondaryColor: string;
 };
@@ -920,8 +921,8 @@ export function AdminShell({ children }: { children: React.ReactNode }): React.J
     (async () => {
       try {
         const branding = await apiRequest<BrandingTheme>('/branding/config');
-        if (branding.companyName) {
-          setBrandName(branding.companyName);
+        if (branding.tenantName || branding.companyName) {
+          setBrandName(branding.tenantName || branding.companyName);
         }
         if (branding.primaryColor) {
           document.documentElement.style.setProperty('--brand-primary', branding.primaryColor);

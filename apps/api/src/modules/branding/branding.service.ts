@@ -18,6 +18,8 @@ export type BrandingConfigRecord = {
   updatedAt: string;
 };
 
+export type BrandingConfigWithTenantName = BrandingConfigRecord & { tenantName: string };
+
 type BrandingTierPolicy = {
   allowCustomLogos?: boolean;
   allowCustomColors?: boolean;
@@ -41,9 +43,10 @@ export class BrandingService {
     private readonly tenantRouter: TenantDatasourceRouterService
   ) {}
 
-  async getConfig(): Promise<BrandingConfigRecord> {
+  async getConfig(): Promise<BrandingConfigWithTenantName> {
     const companyId = await this.companyContext.getCompanyId();
-    const fallback = this.getMemoryConfig(companyId);
+    const tenantName = await this.resolveTenantName(companyId);
+    const fallback = this.withTenantNameForLegacyDefault(this.getMemoryConfig(companyId), tenantName);
     let usingDedicated = false;
     try {
       const binding = await this.tenantRouter.forCompany(companyId);
@@ -65,15 +68,37 @@ export class BrandingService {
           officialNumberFormat: fallback.officialNumberFormat
         }
       });
-      const mapped = this.map(row);
+      const mapped = this.withTenantNameForLegacyDefault(this.map(row), tenantName);
       this.setMemoryConfig(companyId, mapped);
-      return mapped;
+      return { ...mapped, tenantName: tenantName ?? mapped.companyName };
     } catch (error) {
       if (usingDedicated) {
         throw error;
       }
-      return fallback;
+      return { ...fallback, tenantName: tenantName ?? fallback.companyName };
     }
+  }
+
+  private async resolveTenantName(companyId: string): Promise<string | null> {
+    try {
+      const company = await this.prisma.company.findUnique({
+        where: { id: companyId },
+        select: { name: true }
+      });
+      return company?.name.trim() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private withTenantNameForLegacyDefault(
+    config: BrandingConfigRecord,
+    tenantName: string | null
+  ): BrandingConfigRecord {
+    if (!tenantName || config.companyName !== 'VPOS Demo LPG Co.') {
+      return config;
+    }
+    return { ...config, companyName: tenantName };
   }
 
   async updateConfig(payload: Partial<Omit<BrandingConfigRecord, 'updatedAt'>>): Promise<BrandingConfigRecord> {

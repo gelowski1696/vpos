@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Put } from '@nestjs/common';
 import { Roles } from '../auth/decorators/roles.decorator';
-import { BrandingConfigRecord, BrandingService } from './branding.service';
+import { BrandingConfigRecord, BrandingConfigWithTenantName, BrandingService } from './branding.service';
 import { UpdateBrandingDto } from './dto/update-branding.dto';
 
 @Controller('branding')
@@ -9,7 +9,7 @@ export class BrandingController {
   constructor(private readonly brandingService: BrandingService) {}
 
   @Get('config')
-  getConfig(): Promise<BrandingConfigRecord> {
+  getConfig(): Promise<BrandingConfigWithTenantName> {
     return this.brandingService.getConfig();
   }
 
