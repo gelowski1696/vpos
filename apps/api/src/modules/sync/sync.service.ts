@@ -2160,10 +2160,20 @@ export class SyncService {
     }
     const shiftValidation = await this.validateTransferShiftLink(companyId, shiftId, requestedBy);
     if (!shiftValidation.ok) {
-      return {
-        ok: false,
-        reason: shiftValidation.reason
-      };
+      // A transfer may have been created before its shift closed, then failed
+      // while posting stock. Let the transfer service verify the existing
+      // payload and finish that transfer without reopening the old shift.
+      if (typeof this.transfersService.get !== 'function') {
+        return { ok: false, reason: shiftValidation.reason };
+      }
+      try {
+        await this.transfersService.get(companyId, clientTransferId);
+      } catch (cause) {
+        if (cause instanceof NotFoundException) {
+          return { ok: false, reason: shiftValidation.reason };
+        }
+        return { ok: false, reason: cause instanceof Error ? cause.message : shiftValidation.reason };
+      }
     }
 
     try {
@@ -5022,6 +5032,10 @@ export class SyncService {
       reason === 'Lending record not found' ||
       reason === 'Insufficient shift cash balance for petty cash OUT' ||
       reason === 'Transfer requires an OPEN shift' ||
+      reason.startsWith('Insufficient FULL cylinders for ') ||
+      reason.startsWith('Insufficient stock for ') ||
+      reason.startsWith('Insufficient EMPTY stock for ') ||
+      reason.startsWith('Insufficient FULL stock for ') ||
       reason === 'Shift must be OPEN before close action' ||
       /^Shift .+ (?:not found|is not OPEN)$/.test(reason) ||
       /^Sale line .+ does not belong to this sale$/.test(reason) ||

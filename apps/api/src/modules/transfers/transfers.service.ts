@@ -648,12 +648,6 @@ export class TransfersService {
       }
 
       const requester = await this.resolveActorUser(tx, companyId, input.requested_by_user_id);
-      const shift = await this.resolveShiftForTransfer(
-        tx,
-        companyId,
-        input.shift_id ?? null,
-        requester.id
-      );
       const lines = await this.resolveLines(tx, companyId, input.lines);
       if (input.client_transfer_id) {
         const existing = await tx.stockTransfer.findFirst({
@@ -681,10 +675,13 @@ export class TransfersService {
           const sameLocations =
             existing.sourceLocationId === source.id && existing.destinationLocationId === destination.id;
           const sameShift =
-            (existing.shiftId ?? null) === (shift?.id ?? null);
+            (existing.shiftId ?? null) === (input.shift_id ?? null);
+          const sameRequester = existing.requestedByUserId === requester.id;
+          const sameMode = existing.transferMode === this.toDbTransferMode(input.transfer_mode);
+          const sameSupplier = (existing.supplierId ?? null) === (input.supplier_id ?? null);
           const sameLines =
             JSON.stringify(existingLineView) === JSON.stringify(requestedLineView);
-          if (!sameLocations || !sameLines || !sameShift) {
+          if (!sameLocations || !sameLines || !sameShift || !sameRequester || !sameMode || !sameSupplier) {
             throw new BadRequestException(
               `client_transfer_id ${input.client_transfer_id} is already used by another transfer payload`
             );
@@ -692,6 +689,12 @@ export class TransfersService {
           return existing;
         }
       }
+      const shift = await this.resolveShiftForTransfer(
+        tx,
+        companyId,
+        input.shift_id ?? null,
+        requester.id
+      );
       const created = await tx.stockTransfer.create({
         data: {
           ...(input.client_transfer_id ? { id: input.client_transfer_id } : {}),
