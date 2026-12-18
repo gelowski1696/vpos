@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, Query, Req, UnauthorizedException } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req, UnauthorizedException } from '@nestjs/common';
 import { Request } from 'express';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { AuditService } from '../audit/audit.service';
@@ -65,6 +65,28 @@ export class CustomerPaymentsController {
       }
     });
     return result;
+  }
+
+  @Patch(':paymentId/method')
+  @Roles('admin', 'owner', 'platform_owner', 'supervisor')
+  async updateMethod(
+    @Req() req: Request & { user?: { sub?: string; company_id?: string } },
+    @Param('paymentId') paymentId: string,
+    @Body() body: { method?: string }
+  ): Promise<{ payment_id: string; method: string }> {
+    const companyId = this.requireCompanyId(req);
+    await this.tenantRoutingPolicy.assertRoutable(companyId);
+    await this.entitlementsService.enforceTransactionalWrite(companyId);
+    const result = await this.customerPaymentsService.updateMethod(companyId, paymentId, body?.method ?? '');
+    await this.auditService.record({
+      companyId,
+      userId: req.user?.sub ?? null,
+      action: 'CUSTOMER_PAYMENT_METHOD_UPDATE',
+      entity: 'CustomerPayment',
+      entityId: result.payment_id,
+      metadata: { previousMethod: result.previous_method, method: result.method }
+    });
+    return { payment_id: result.payment_id, method: result.method };
   }
 
   private requireCompanyId(req: Request & { user?: { company_id?: string } }): string {

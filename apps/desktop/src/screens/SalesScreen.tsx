@@ -671,6 +671,7 @@ type SalesDetailModalContentProps = {
   returnDisabled: boolean;
   cancelDisabled?: boolean;
   creditPaymentHistory: SaleCreditPaymentHistoryRow[];
+  onEditCreditPayment?: (entry: SaleCreditPaymentHistoryRow) => void;
   lineRows: SalesDetailLineView[];
   returnHistory: SaleReturnHistoryRow[];
   onReprint: () => void;
@@ -875,6 +876,7 @@ export function SalesDetailModalContent({
   returnDisabled,
   cancelDisabled = false,
   creditPaymentHistory,
+  onEditCreditPayment,
   lineRows,
   returnHistory,
   onReprint,
@@ -1113,6 +1115,11 @@ export function SalesDetailModalContent({
                       <strong className="sales-detail-history-title">{entry.method}</strong>
                       <span className="sales-detail-history-copy">{entry.referenceNo || 'No reference number'}</span>
                       {entry.notes ? <span className="sales-detail-history-copy">{entry.notes}</span> : null}
+                      {onEditCreditPayment && entry.paymentId && entry.status === 'synced' ? (
+                        <button className="secondary-btn mini-btn" type="button" onClick={() => onEditCreditPayment(entry)}>
+                          Edit method
+                        </button>
+                      ) : null}
                     </div>
                     <div className="sales-detail-history-status">
                       <span className={`sales-detail-status-badge ${badgeMeta.tone}`}>{badgeMeta.label}</span>
@@ -1271,6 +1278,9 @@ export function SalesScreen({
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [returnModalOpen, setReturnModalOpen] = useState(false);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [editingCreditPayment, setEditingCreditPayment] = useState<SaleCreditPaymentHistoryRow | null>(null);
+  const [editedCreditMethod, setEditedCreditMethod] = useState<'CASH' | 'CARD' | 'E_WALLET'>('CASH');
+  const [creditMethodSaving, setCreditMethodSaving] = useState(false);
   const [paymentConfirmOpen, setPaymentConfirmOpen] = useState(false);
   const [pendingPaymentAmount, setPendingPaymentAmount] = useState<number | null>(null);
   const [breakdownModalOpen, setBreakdownModalOpen] = useState(false);
@@ -2257,6 +2267,55 @@ export function SalesScreen({
     }
   };
 
+  const saveCreditPaymentMethod = async (): Promise<void> => {
+    if (!selectedSale || !editingCreditPayment?.paymentId || creditMethodSaving) {
+      return;
+    }
+    setCreditMethodSaving(true);
+    try {
+      const paymentId = editingCreditPayment.paymentId;
+      const url = `${appState.setup.apiBaseUrl.replace(/\/$/, '')}/customer-payments/${encodeURIComponent(paymentId)}/method`;
+      const { response } = await desktopAuthService.authorizedFetch(appState, url, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ method: editedCreditMethod })
+      });
+      if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        throw new Error(detail || `Unable to update payment method (${response.status}).`);
+      }
+      const updateSale = (sale: DesktopSaleRecord): DesktopSaleRecord => ({
+        ...sale,
+        payload: {
+          ...sale.payload,
+          payments: (sale.payload.payments ?? []).map((payment) =>
+            payment.id === paymentId ? { ...payment, method: editedCreditMethod } : payment
+          )
+        }
+      });
+      const updated = updateSale(selectedSale);
+      const local = (await desktopDb.listSales()).some((sale) => sale.id === selectedSale.id);
+      if (local) {
+        await desktopDb.saveSale(updated);
+      }
+      const cached = (await desktopDb.listMasterData('remote_sale')).find((row) => row.recordId === selectedSale.id);
+      if (cached) {
+        await desktopDb.upsertMasterDataRows([{
+          ...cached,
+          payload: JSON.stringify(updated),
+          updatedAt: new Date().toISOString()
+        }]);
+      }
+      setSales((current) => current.map((sale) => sale.id === selectedSale.id ? updated : sale));
+      setEditingCreditPayment(null);
+      announce('Credit payment method updated.', 'success');
+    } catch (error) {
+      announce(error instanceof Error ? error.message : 'Unable to update payment method.', 'error');
+    } finally {
+      setCreditMethodSaving(false);
+    }
+  };
+
   const confirmAndSaveCustomerPayment = async (): Promise<void> => {
     if (pendingPaymentAmount === null) {
       return;
@@ -2851,6 +2910,10 @@ export function SalesScreen({
               returnDisabled={selectedSale.saleStatus === 'CANCELLED' || returnableLines.length === 0}
               cancelDisabled={selectedSale.saleStatus === 'CANCELLED'}
               creditPaymentHistory={selectedSaleCreditPaymentHistory}
+              onEditCreditPayment={(entry) => {
+                setEditingCreditPayment(entry);
+                setEditedCreditMethod(entry.method === 'Card' ? 'CARD' : entry.method === 'E-Wallet' ? 'E_WALLET' : 'CASH');
+              }}
               lineRows={selectedSaleLineRows}
               returnHistory={selectedSaleReturnHistory}
               onReprint={() => void handleReprint(selectedSale)}
@@ -3098,6 +3161,35 @@ export function SalesScreen({
                   ))}
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {editingCreditPayment && selectedSale ? (
+        <div className={salesModalBackdropClass} role="presentation">
+          <div className="desktop-modal-card desktop-modal-card--action">
+            <div className="desktop-modal-header panel-head">
+              <div>
+                <h3>Edit Credit Payment Method</h3>
+                <p>{fmtMoney(editingCreditPayment.amount)} · {selectedSale.receiptNumber}</p>
+              </div>
+            </div>
+            <div className="p-5">
+              <label className="grid gap-2">
+                <span>Payment method</span>
+                <select value={editedCreditMethod} onChange={(event) => setEditedCreditMethod(event.target.value as 'CASH' | 'CARD' | 'E_WALLET')}>
+                  <option value="CASH">Cash</option>
+                  <option value="CARD">Card</option>
+                  <option value="E_WALLET">E-Wallet</option>
+                </select>
+              </label>
+              <div className="mt-5 flex justify-end gap-2">
+                <button className="secondary-btn" type="button" disabled={creditMethodSaving} onClick={() => setEditingCreditPayment(null)}>Cancel</button>
+                <button className="primary-btn" type="button" disabled={creditMethodSaving} onClick={() => void saveCreditPaymentMethod()}>
+                  {creditMethodSaving ? 'Saving...' : 'Save method'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

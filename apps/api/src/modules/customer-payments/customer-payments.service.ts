@@ -26,7 +26,7 @@ export type CustomerPaymentPostInput = {
   customer_id: string;
   branch_id?: string | null;
   purpose?: CustomerPaymentPurpose | string | null;
-  method: 'CASH' | 'CARD' | 'E_WALLET';
+  method: PaymentMethod;
   amount: number;
   reference_no?: string | null;
   notes?: string | null;
@@ -54,7 +54,7 @@ export type CustomerPaymentRecord = {
   created_by_user_id: string | null;
   created_by_name: string | null;
   purpose: CustomerPaymentPurpose;
-  method: 'CASH' | 'CARD' | 'E_WALLET';
+  method: PaymentMethod;
   amount: number;
   reference_no: string | null;
   notes: string | null;
@@ -92,6 +92,45 @@ export class CustomerPaymentsService {
       return this.listWithDatabase(binding, query);
     }
     return this.listInMemory(companyId, query);
+  }
+
+  async updateMethod(
+    companyId: string,
+    paymentId: string,
+    method: string
+  ): Promise<{ payment_id: string; method: PaymentMethod; previous_method: PaymentMethod }> {
+    if (!['CASH', 'CARD', 'E_WALLET'].includes(method)) {
+      throw new BadRequestException('Choose Cash, Card, or E-Wallet.');
+    }
+    const id = paymentId.trim();
+    if (!id) {
+      throw new BadRequestException('Payment ID is required.');
+    }
+    const binding = await this.getTenantBinding(companyId);
+    if (!binding) {
+      const row = this.getCompanyPayments(companyId).find((payment) => payment.payment_id === id);
+      if (!row || row.sale_id === null || row.purpose !== 'SALE_BALANCE') {
+        throw new NotFoundException('Credit payment not found.');
+      }
+      const previousMethod = row.method;
+      row.method = method as PaymentMethod;
+      row.updated_at = new Date().toISOString();
+      return { payment_id: id, method: row.method, previous_method: previousMethod };
+    }
+    const db = binding.client as DbClient;
+    const existing = await db.customerPayment.findFirst({
+      where: { id, companyId, saleId: { not: null }, purpose: 'SALE_BALANCE' },
+      select: { method: true }
+    });
+    if (!existing) {
+      throw new NotFoundException('Credit payment not found.');
+    }
+    const updated = await db.customerPayment.update({
+      where: { id },
+      data: { method: method as PaymentMethod },
+      select: { method: true }
+    });
+    return { payment_id: id, method: updated.method, previous_method: existing.method };
   }
 
   private postInMemory(
