@@ -819,7 +819,7 @@ export function DashboardScreen({
               {rangeMetrics.salesTrail.length === 0 ? (
                 <div className="dashboard-credit-empty">No sales in this range.</div>
               ) : (
-                rangeMetrics.salesTrail.slice(0, 4).map((entry) => (
+                rangeMetrics.salesTrail.map((entry) => (
                   <article key={entry.saleId} className="dashboard-credit-post is-info">
                     <div className="dashboard-credit-post-top">
                       <div className="dashboard-credit-post-copy">
@@ -873,7 +873,7 @@ export function DashboardScreen({
               {rangeMetrics.unpaidTransactions.length === 0 ? (
                 <div className="dashboard-credit-empty">No unpaid transactions in this range.</div>
               ) : (
-                rangeMetrics.unpaidTransactions.slice(0, 4).map((entry) => {
+                rangeMetrics.unpaidTransactions.map((entry) => {
                   const statusLabel = entry.paidAmount > 0 ? 'Partial' : 'Unpaid';
                   return (
                     <article key={entry.saleId} className="dashboard-credit-post">
@@ -928,7 +928,7 @@ export function DashboardScreen({
               {rangeMetrics.paidCreditTransactions.length === 0 ? (
                 <div className="dashboard-credit-empty">No credit payments in this range.</div>
               ) : (
-                rangeMetrics.paidCreditTransactions.slice(0, 4).map((entry) => (
+                rangeMetrics.paidCreditTransactions.map((entry) => (
                   <article key={entry.paymentId} className="dashboard-credit-post is-success">
                     <div className="dashboard-credit-post-top">
                       <div className="dashboard-credit-post-copy">
