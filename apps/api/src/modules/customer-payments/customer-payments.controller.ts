@@ -68,7 +68,7 @@ export class CustomerPaymentsController {
   }
 
   @Patch(':paymentId/method')
-  @Roles('admin', 'owner', 'platform_owner', 'supervisor')
+  @Roles('admin', 'owner', 'platform_owner', 'supervisor', 'cashier')
   async updateMethod(
     @Req() req: Request & { user?: { sub?: string; company_id?: string } },
     @Param('paymentId') paymentId: string,

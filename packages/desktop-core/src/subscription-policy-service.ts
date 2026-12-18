@@ -133,7 +133,7 @@ function errorHasSubscriptionEndedCode(error: unknown): boolean {
     return true;
   }
   const message = error instanceof Error ? error.message : String(candidate?.message ?? error ?? '');
-  return /SUBSCRIPTION_ENDED|SUBSCRIPTION|PAST_DUE|CANCELED|CANCELLED|SUSPENDED|EXPIRED/i.test(message);
+  return /SUBSCRIPTION_ENDED|SUBSCRIPTION|PAST_DUE|CANCELED|CANCELLED|SUSPENDED/i.test(message);
 }
 
 export class DesktopSubscriptionPolicyService {

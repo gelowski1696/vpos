@@ -441,7 +441,9 @@ function DesktopAppShell(): JSX.Element {
           ? 'Choose the branch and location, then download branch data.'
           : boot.stage === 'UNLOCK'
             ? 'Enter the saved PIN to reopen the app.'
-            : 'Sign in with password or use QR quick setup, then download branch data before opening the app.'
+            : boot.state.setupCompleted
+              ? 'Sign in to renew this device session. Your local sales and branch data are still saved.'
+              : 'Sign in with password or use QR quick setup, then download branch data before opening the app.'
       );
       setStartupMessageTone('info');
       setBooting(false);
@@ -890,6 +892,11 @@ function DesktopAppShell(): JSX.Element {
         setState(refreshed);
         unlockedState = refreshed;
       } catch (error) {
+        if ((error as { code?: string } | null)?.code === 'SESSION_EXPIRED') {
+          setStartupStage('LOGIN');
+          setStartupError('Your cashier session expired. Sign in again; your local data is still saved.');
+          return;
+        }
         if (desktopSubscriptionPolicyService.isSubscriptionEndedError(error)) {
           const nextState = await desktopSessionService.clearSession(state);
           setState(nextState);

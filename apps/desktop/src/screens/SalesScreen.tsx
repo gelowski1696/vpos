@@ -671,6 +671,7 @@ type SalesDetailModalContentProps = {
   returnDisabled: boolean;
   cancelDisabled?: boolean;
   creditPaymentHistory: SaleCreditPaymentHistoryRow[];
+  editablePendingPaymentIds?: Set<string>;
   onEditCreditPayment?: (entry: SaleCreditPaymentHistoryRow) => void;
   lineRows: SalesDetailLineView[];
   returnHistory: SaleReturnHistoryRow[];
@@ -876,6 +877,7 @@ export function SalesDetailModalContent({
   returnDisabled,
   cancelDisabled = false,
   creditPaymentHistory,
+  editablePendingPaymentIds,
   onEditCreditPayment,
   lineRows,
   returnHistory,
@@ -1115,7 +1117,8 @@ export function SalesDetailModalContent({
                       <strong className="sales-detail-history-title">{entry.method}</strong>
                       <span className="sales-detail-history-copy">{entry.referenceNo || 'No reference number'}</span>
                       {entry.notes ? <span className="sales-detail-history-copy">{entry.notes}</span> : null}
-                      {onEditCreditPayment && entry.paymentId && entry.status === 'synced' ? (
+                      {onEditCreditPayment && entry.paymentId &&
+                        (entry.status === 'synced' || editablePendingPaymentIds?.has(entry.paymentId)) ? (
                         <button className="secondary-btn mini-btn" type="button" onClick={() => onEditCreditPayment(entry)}>
                           Edit method
                         </button>
@@ -1875,11 +1878,25 @@ export function SalesScreen({
       .filter((row) => row.saleId === selectedSale.id && row.amount > 0 && row.purpose !== 'LENDING_DEPOSIT');
 
     const outboxStatusByPaymentId = new Map<string, OutboxItem['status']>();
+    const methodUpdateByPaymentId = new Map<string, { method: string; status: OutboxItem['status'] }>();
     for (const row of outboxLinkedRows) {
       if (!row.paymentId) {
         continue;
       }
       outboxStatusByPaymentId.set(row.paymentId, row.status);
+    }
+    for (const row of outboxRows) {
+      if (row.entity !== 'customer_payment' || row.action !== 'update') {
+        continue;
+      }
+      const paymentId = String(row.payload?.payment_id ?? row.payload?.id ?? '').trim();
+      if (paymentId) {
+        outboxStatusByPaymentId.set(paymentId, row.status);
+        methodUpdateByPaymentId.set(paymentId, {
+          method: normalizePaymentMethodLabel(String(row.payload?.method ?? '')),
+          status: row.status
+        });
+      }
     }
 
     const settlementFromPayload: SaleCreditPaymentHistoryRow[] = (selectedSale.payload.payments ?? []).flatMap((payment, index) => {
@@ -1931,7 +1948,10 @@ export function SalesScreen({
 
     return outboxLinkedRows
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-      .map(({ saleId: _saleId, ...row }) => row);
+      .map(({ saleId: _saleId, ...row }) => {
+        const correction = row.paymentId ? methodUpdateByPaymentId.get(row.paymentId) : null;
+        return correction ? { ...row, method: correction.method, status: correction.status } : row;
+      });
   }, [outboxRows, selectedSale]);
 
   const pendingLendingReturnOutboxEntries = useMemo(
@@ -2274,15 +2294,31 @@ export function SalesScreen({
     setCreditMethodSaving(true);
     try {
       const paymentId = editingCreditPayment.paymentId;
-      const url = `${appState.setup.apiBaseUrl.replace(/\/$/, '')}/customer-payments/${encodeURIComponent(paymentId)}/method`;
-      const { response } = await desktopAuthService.authorizedFetch(appState, url, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ method: editedCreditMethod })
-      });
-      if (!response.ok) {
-        const detail = await response.text().catch(() => '');
-        throw new Error(detail || `Unable to update payment method (${response.status}).`);
+      const outbox = await desktopDb.listOutboxItems();
+      const pendingCreate = outbox.find((row) =>
+        row.entity === 'customer_payment' && row.action === 'create' && row.status === 'pending' &&
+        String(row.payload?.payment_id ?? row.payload?.id ?? '').trim() === paymentId
+      );
+      if (pendingCreate) {
+        await desktopDb.updateOutboxPayload(pendingCreate.id, {
+          ...pendingCreate.payload,
+          method: editedCreditMethod
+        });
+      } else {
+        const now = new Date().toISOString();
+        const outboxId = `customer-payment-method-${paymentId}-${crypto.randomUUID()}`;
+        await desktopDb.enqueueOutboxItem({
+          id: outboxId,
+          entity: 'customer_payment',
+          action: 'update',
+          payload: {
+            payment_id: paymentId,
+            sale_id: selectedSale.id,
+            method: editedCreditMethod
+          },
+          idempotency_key: outboxId,
+          created_at: now
+        });
       }
       const updateSale = (sale: DesktopSaleRecord): DesktopSaleRecord => ({
         ...sale,
@@ -2307,8 +2343,10 @@ export function SalesScreen({
         }]);
       }
       setSales((current) => current.map((sale) => sale.id === selectedSale.id ? updated : sale));
+      setOutboxRows(await desktopDb.listOutboxItems());
+      await onOutboxChanged?.();
       setEditingCreditPayment(null);
-      announce('Credit payment method updated.', 'success');
+      announce('Credit payment method saved locally and queued for sync.', 'success');
     } catch (error) {
       announce(error instanceof Error ? error.message : 'Unable to update payment method.', 'error');
     } finally {
@@ -2910,6 +2948,10 @@ export function SalesScreen({
               returnDisabled={selectedSale.saleStatus === 'CANCELLED' || returnableLines.length === 0}
               cancelDisabled={selectedSale.saleStatus === 'CANCELLED'}
               creditPaymentHistory={selectedSaleCreditPaymentHistory}
+              editablePendingPaymentIds={new Set(outboxRows
+                .filter((row) => row.entity === 'customer_payment' && row.action === 'create' && row.status === 'pending')
+                .map((row) => String(row.payload?.payment_id ?? row.payload?.id ?? '').trim())
+                .filter(Boolean))}
               onEditCreditPayment={(entry) => {
                 setEditingCreditPayment(entry);
                 setEditedCreditMethod(entry.method === 'Card' ? 'CARD' : entry.method === 'E-Wallet' ? 'E_WALLET' : 'CASH');

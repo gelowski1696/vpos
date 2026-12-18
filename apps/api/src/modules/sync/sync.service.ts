@@ -798,6 +798,9 @@ export class SyncService {
     if (item.entity === 'customer_payment' && item.action === 'create') {
       return 30;
     }
+    if (item.entity === 'customer_payment' && item.action === 'update') {
+      return 31;
+    }
     if (item.entity === 'petty_cash' && item.action === 'create') {
       return 35;
     }
@@ -1393,7 +1396,7 @@ export class SyncService {
     actorUserId?: string,
     customerIdMap?: Map<string, string>
   ): Promise<{ ok: true; payment?: CustomerPaymentRecord } | { ok: false; reason: string }> {
-    if (item.entity !== 'customer_payment' || item.action !== 'create') {
+    if (item.entity !== 'customer_payment') {
       return { ok: true };
     }
     if (!this.customerPaymentsService) {
@@ -1401,6 +1404,25 @@ export class SyncService {
     }
 
     const payload = item.payload ?? {};
+    if (item.action === 'update') {
+      const paymentId = this.asString(payload.payment_id ?? payload.id);
+      if (!paymentId) {
+        return { ok: false, reason: 'Credit payment method update is missing payment id' };
+      }
+      try {
+        await this.customerPaymentsService.updateMethod(
+          companyId,
+          paymentId,
+          this.asString(payload.method)?.toUpperCase() ?? ''
+        );
+        return { ok: true };
+      } catch (cause) {
+        return { ok: false, reason: cause instanceof Error ? cause.message : 'Credit payment method update failed' };
+      }
+    }
+    if (item.action !== 'create') {
+      return { ok: true };
+    }
     const paymentId = this.asString(payload.payment_id ?? payload.id) ?? this.asString(item.id);
     const rawCustomerId = this.asString(payload.customer_id ?? payload.customerId);
     const customerId =

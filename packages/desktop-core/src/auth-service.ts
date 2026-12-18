@@ -99,7 +99,7 @@ function resolveErrorCode(payload: ParsedErrorBody, rawText: string): string | u
   if (typeof payload.code === 'string' && payload.code.trim()) {
     return payload.code.trim().toUpperCase();
   }
-  if (/SUBSCRIPTION_ENDED|PAST_DUE|CANCELED|SUSPENDED|GRACE WINDOW ENDED|EXPIRED/i.test(rawText)) {
+  if (/SUBSCRIPTION_ENDED|PAST_DUE|CANCELED|SUSPENDED|GRACE WINDOW ENDED|SUBSCRIPTION[^\n]{0,80}EXPIRED/i.test(rawText)) {
     return 'SUBSCRIPTION_ENDED';
   }
   return undefined;
@@ -200,6 +200,8 @@ async function readFriendlyAuthHttpError(
   const error: AuthHttpError = new Error(friendlyAuthHttpMessage(action, response.status, code));
   if (code) {
     error.code = code;
+  } else if (action === 'refresh' && [400, 401, 422].includes(response.status)) {
+    error.code = 'SESSION_EXPIRED';
   }
   return error;
 }

@@ -154,6 +154,20 @@ describe('DesktopAuthService shared transport', () => {
     jest.restoreAllMocks();
   });
 
+  it('does not treat an expired refresh token as an expired subscription', async () => {
+    globalThis.fetch = jest.fn(async () => ({
+      ok: false,
+      status: 401,
+      text: async () => JSON.stringify({ message: 'Refresh token expired' })
+    })) as never;
+    const applyRemotePayload = jest.spyOn(desktopSubscriptionPolicyService, 'applyRemotePayload');
+    await expect(new DesktopAuthService().refreshSession({
+      ...DEFAULT_DESKTOP_APP_STATE,
+      auth: { ...DEFAULT_DESKTOP_APP_STATE.auth, refreshToken: 'expired-token' }
+    })).rejects.toMatchObject({ code: 'SESSION_EXPIRED' });
+    expect(applyRemotePayload).not.toHaveBeenCalled();
+  });
+
   it('normalizes the API base URL and returns a successful cashier login session', async () => {
     const fetchMock = jest.fn(async () => ({
       ok: true,

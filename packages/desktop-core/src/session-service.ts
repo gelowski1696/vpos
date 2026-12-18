@@ -133,6 +133,9 @@ export class DesktopSessionService {
         state: nextState
       };
     } catch (error) {
+      if ((error as { code?: string } | null)?.code === 'SESSION_EXPIRED') {
+        return { stage: 'LOGIN', state };
+      }
       if (this.ports.subscriptionPolicy.isSubscriptionEndedError(error)) {
         const nextState = await this.clearSession(state);
         return { stage: 'LOGIN', state: nextState };

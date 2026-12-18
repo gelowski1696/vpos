@@ -32,6 +32,20 @@ export class SyncController {
       outbox_items: dto.outbox_items
     };
     const result = await this.syncService.push(companyId, payload, req.user?.sub);
+    const acceptedIds = new Set(result.accepted);
+    for (const item of dto.outbox_items) {
+      if (item.entity !== 'customer_payment' || item.action !== 'update' || !acceptedIds.has(item.id)) {
+        continue;
+      }
+      await this.auditService.record({
+        companyId,
+        userId: req.user?.sub ?? null,
+        action: 'CUSTOMER_PAYMENT_METHOD_UPDATE',
+        entity: 'CustomerPayment',
+        entityId: String(item.payload.payment_id ?? item.payload.id ?? ''),
+        metadata: { method: item.payload.method, source: 'desktop_sync', outboxId: item.id }
+      });
+    }
     await this.auditService.record({
       companyId,
       userId: req.user?.sub ?? null,

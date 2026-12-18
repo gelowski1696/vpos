@@ -102,6 +102,21 @@ describe('DesktopSessionService core state machine', () => {
     expect(dependencies.subscriptionPolicy.evaluate).toHaveBeenCalled();
   });
 
+  it('asks for sign-in when the session expires without clearing local setup', async () => {
+    const dependencies = ports({
+      auth: {
+        refreshSession: jest.fn(async () => { throw Object.assign(new Error('Desktop session expired.'), { code: 'SESSION_EXPIRED' }); }),
+        logout: jest.fn(async () => true)
+      }
+    });
+    const cached = cashierState();
+    const result = await new DesktopSessionService(dependencies).bootstrap(cached);
+
+    expect(result.stage).toBe('LOGIN');
+    expect(result.state).toBe(cached);
+    expect(dependencies.settings.saveState).not.toHaveBeenCalled();
+  });
+
   it('clears the cached session when subscription policy locks the workstation', async () => {
     const dependencies = ports({
       auth: {
