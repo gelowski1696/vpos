@@ -411,6 +411,7 @@ model Company {
   depositLedger             DepositLiabilityLedger[]
   syncCursors               SyncCursor[]
   syncReviews               SyncReview[]
+  syncEntityMaps            SyncEntityMap[]
   idempotencyKeys           IdempotencyKey[]
   auditLogs                 AuditLog[]
   databaseBackups           TenantDatabaseBackup[]
@@ -2170,19 +2171,38 @@ model SyncCursor {
 }
 
 model SyncReview {
-  id         String           @id @default(uuid())
-  companyId  String
-  outboxId   String
-  entity     String
-  reason     String
-  payload    Json
-  status     SyncReviewStatus @default(OPEN)
-  createdAt  DateTime         @default(now())
-  resolvedAt DateTime?
+  id            String           @id @default(uuid())
+  companyId     String
+  outboxId      String
+  entity        String
+  reason        String
+  payload       Json
+  status        SyncReviewStatus @default(OPEN)
+  attemptCount  Int              @default(1)
+  lastAttemptAt DateTime         @default(now())
+  createdAt     DateTime         @default(now())
+  resolvedAt    DateTime?
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
   @@index([companyId, status, createdAt])
+  @@unique([companyId, outboxId])
+}
+
+model SyncEntityMap {
+  id        String   @id @default(uuid())
+  companyId String
+  entity    String
+  localId   String
+  serverId  String
+  payload   Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, entity, localId])
+  @@index([companyId, entity, serverId])
 }
 
 model IdempotencyKey {

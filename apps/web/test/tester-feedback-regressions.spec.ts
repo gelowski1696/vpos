@@ -16,6 +16,14 @@ describe('tester feedback regressions', () => {
     expect(source).toContain('Successful syncs do not create review rows.');
   });
 
+  it('only offers transfer navigation for transfer reviews and labels manual closure as acknowledgement', () => {
+    const source = readFileSync(join(__dirname, '../src/app/(admin)/sync-reviews/page.tsx'), 'utf8');
+
+    expect(source).toContain("if (row.entity.trim().toLowerCase() !== 'transfer')");
+    expect(source).toContain("'Acknowledge'");
+    expect(source).toContain('Acknowledging does not repair or retry the desktop transaction.');
+  });
+
   it('filters cancelled sales out of dashboard trends and credit balances', () => {
     const source = readFileSync(join(__dirname, '../src/app/(admin)/dashboard/page.tsx'), 'utf8');
 

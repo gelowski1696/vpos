@@ -34,6 +34,8 @@ export interface SyncReviewRecord {
   reason: string;
   payload: Record<string, unknown>;
   status: 'OPEN' | 'RESOLVED';
+  attempt_count?: number;
+  last_attempt_at?: string;
   created_at: string;
   resolved_at?: string;
 }
@@ -41,6 +43,40 @@ export interface SyncReviewRecord {
 type IdempotencyReplayDecision =
   | { status: 'accepted' }
   | { status: 'rejected'; reason: string; review_id?: string };
+
+type SyncReviewPersistenceRow = {
+  id: unknown;
+  companyId: unknown;
+  outboxId: unknown;
+  entity: unknown;
+  reason: unknown;
+  payload: unknown;
+  status: unknown;
+  attemptCount?: unknown;
+  lastAttemptAt?: unknown;
+  createdAt: unknown;
+  resolvedAt?: unknown;
+};
+
+type SyncReviewPersistenceClient = {
+  upsert: (args: Record<string, unknown>) => Promise<SyncReviewPersistenceRow>;
+  findFirst: (args: Record<string, unknown>) => Promise<SyncReviewPersistenceRow | null>;
+  findMany: (args: Record<string, unknown>) => Promise<SyncReviewPersistenceRow[]>;
+  update: (args: Record<string, unknown>) => Promise<SyncReviewPersistenceRow>;
+  updateMany?: (args: Record<string, unknown>) => Promise<unknown>;
+};
+
+type SyncEntityMapPersistenceRow = {
+  localId: unknown;
+  serverId: unknown;
+  payload: unknown;
+  updatedAt: unknown;
+};
+
+type SyncEntityMapPersistenceClient = {
+  findMany: (args: Record<string, unknown>) => Promise<SyncEntityMapPersistenceRow[]>;
+  upsert?: (args: Record<string, unknown>) => Promise<unknown>;
+};
 
 @Injectable()
 export class SyncService {
@@ -83,7 +119,7 @@ export class SyncService {
     const accepted: string[] = [];
     const rejected: Array<{ id: string; reason: string; review_id?: string }> = [];
     const lendingIdMap = new Map<string, string>();
-    const customerIdMap = new Map<string, string>();
+    const customerIdMap = await this.loadCustomerIdMap(companyId, request.outbox_items);
 
     this.ensureCompanyState(companyId);
 
@@ -120,6 +156,7 @@ export class SyncService {
       if (persistedDecision) {
         if (persistedDecision.status === 'accepted') {
           accepted.push(item.id);
+          await this.closeReviewForAcceptedOutbox(companyId, item.id);
         } else {
           rejected.push({
             id: item.id,
@@ -132,13 +169,14 @@ export class SyncService {
 
       if (this.idempotencyKeys.has(idemKey)) {
         accepted.push(item.id);
+        await this.closeReviewForAcceptedOutbox(companyId, item.id);
         continue;
       }
 
       const forceConflict = item.payload.force_conflict === true || item.payload.stock_shortage === true;
       if (forceConflict) {
         const reason = 'Server validation failed: insufficient stock or financial mismatch';
-        const reviewId = this.createReview(companyId, item.id, item.entity, reason, item.payload);
+        const reviewId = await this.createReview(companyId, item.id, item.entity, reason, item.payload);
         rejected.push({
           id: item.id,
           reason,
@@ -154,7 +192,7 @@ export class SyncService {
 
       const customerPosting = await this.tryPostCustomerOutbox(companyId, syncedItem);
       if (!customerPosting.ok) {
-        const reviewId = this.createReview(companyId, item.id, item.entity, customerPosting.reason, item.payload);
+        const reviewId = await this.createReview(companyId, item.id, item.entity, customerPosting.reason, item.payload);
         rejected.push({
           id: item.id,
           reason: customerPosting.reason,
@@ -172,11 +210,12 @@ export class SyncService {
         this.asString(syncedItem.id);
       if (item.entity === 'customer' && item.action === 'create' && localCustomerId && customerPosting.customer) {
         customerIdMap.set(localCustomerId, customerPosting.customer.id);
+        await this.persistCustomerIdMap(companyId, localCustomerId, customerPosting.customer);
       }
 
       const salePosting = await this.tryPostSaleOutbox(companyId, syncedItem, actorUserId, customerIdMap);
       if (!salePosting.ok) {
-        const reviewId = this.createReview(companyId, item.id, item.entity, salePosting.reason, item.payload);
+        const reviewId = await this.createReview(companyId, item.id, item.entity, salePosting.reason, item.payload);
         rejected.push({
           id: item.id,
           reason: salePosting.reason,
@@ -194,7 +233,7 @@ export class SyncService {
       }
       const saleCancelPosting = await this.tryPostSaleCancelOutbox(companyId, item, actorUserId);
       if (!saleCancelPosting.ok) {
-        const reviewId = this.createReview(companyId, item.id, item.entity, saleCancelPosting.reason, item.payload);
+        const reviewId = await this.createReview(companyId, item.id, item.entity, saleCancelPosting.reason, item.payload);
         rejected.push({
           id: item.id,
           reason: saleCancelPosting.reason,
@@ -209,7 +248,7 @@ export class SyncService {
       }
       const saleReturnPosting = await this.tryPostSaleReturnOutbox(companyId, item, actorUserId);
       if (!saleReturnPosting.ok) {
-        const reviewId = this.createReview(companyId, item.id, item.entity, saleReturnPosting.reason, item.payload);
+        const reviewId = await this.createReview(companyId, item.id, item.entity, saleReturnPosting.reason, item.payload);
         rejected.push({
           id: item.id,
           reason: saleReturnPosting.reason,
@@ -229,7 +268,7 @@ export class SyncService {
         customerIdMap
       );
       if (!customerPaymentPosting.ok) {
-        const reviewId = this.createReview(
+        const reviewId = await this.createReview(
           companyId,
           item.id,
           item.entity,
@@ -250,7 +289,7 @@ export class SyncService {
       }
       const transferPosting = await this.tryPostTransferOutbox(companyId, syncedItem, actorUserId);
       if (!transferPosting.ok) {
-        const reviewId = this.createReview(
+        const reviewId = await this.createReview(
           companyId,
           item.id,
           item.entity,
@@ -276,7 +315,7 @@ export class SyncService {
         request.device_id
       );
       if (!deliveryPosting.ok) {
-        const reviewId = this.createReview(
+        const reviewId = await this.createReview(
           companyId,
           item.id,
           item.entity,
@@ -301,7 +340,7 @@ export class SyncService {
         actorUserId
       );
       if (!purchaseOrderPosting.ok) {
-        const reviewId = this.createReview(
+        const reviewId = await this.createReview(
           companyId,
           item.id,
           item.entity,
@@ -322,7 +361,7 @@ export class SyncService {
       }
       const lendingPosting = await this.tryPostLendingOutbox(companyId, syncedItem, actorUserId, customerIdMap);
       if (!lendingPosting.ok) {
-        const reviewId = this.createReview(companyId, item.id, item.entity, lendingPosting.reason, item.payload);
+        const reviewId = await this.createReview(companyId, item.id, item.entity, lendingPosting.reason, item.payload);
         rejected.push({
           id: item.id,
           reason: lendingPosting.reason,
@@ -348,7 +387,7 @@ export class SyncService {
         lendingIdMap
       );
       if (!lendingReturnPosting.ok) {
-        const reviewId = this.createReview(
+        const reviewId = await this.createReview(
           companyId,
           item.id,
           item.entity,
@@ -369,7 +408,7 @@ export class SyncService {
       }
       const lpgItemActionPosting = await this.tryPostLpgItemActionOutbox(companyId, syncedItem, actorUserId);
       if (!lpgItemActionPosting.ok) {
-        const reviewId = this.createReview(
+        const reviewId = await this.createReview(
           companyId,
           item.id,
           item.entity,
@@ -407,7 +446,7 @@ export class SyncService {
           }
         );
         if (!validation.ok) {
-          const reviewId = this.createReview(companyId, item.id, item.entity, validation.reason, item.payload);
+          const reviewId = await this.createReview(companyId, item.id, item.entity, validation.reason, item.payload);
           rejected.push({
             id: item.id,
             reason: validation.reason,
@@ -424,6 +463,7 @@ export class SyncService {
 
       this.idempotencyKeys.add(idemKey);
       accepted.push(item.id);
+      await this.closeReviewForAcceptedOutbox(companyId, item.id);
       await this.persistIdempotencyDecision(companyId, persistenceIdempotencyKey, requestHash, {
         status: 'accepted'
       }, syncedItem.payload);
@@ -578,8 +618,9 @@ export class SyncService {
     const companyChanges = this.getCompanyChanges(companyId);
     const changes = companyChanges.slice(offset);
     const customerPaymentChanges = await this.collectCustomerPaymentPullChanges(companyId, deviceId);
-    const conflicts = [...this.reviews.values()]
-      .filter((review) => review.company_id === companyId && review.status === 'OPEN')
+    const customerMappingChanges = await this.collectCustomerMappingPullChanges(companyId);
+    const openReviews = await this.listReviews(companyId, { status: 'OPEN', limit: 500 });
+    const conflicts = openReviews
       .map((review) => ({
         id: review.id,
         entity: review.entity,
@@ -588,13 +629,33 @@ export class SyncService {
       }));
 
     return {
-      changes: [...changes, ...customerPaymentChanges],
+      changes: [...changes, ...customerPaymentChanges, ...customerMappingChanges],
       conflicts,
       next_token: String(companyChanges.length)
     };
   }
 
-  resolveReview(companyId: string, reviewId: string, resolution: string): SyncReviewRecord {
+  async resolveReview(companyId: string, reviewId: string, resolution: string): Promise<SyncReviewRecord> {
+    const client = await this.getSyncReviewClient(companyId);
+    if (client) {
+      const existing = await client.findFirst({ where: { id: reviewId, companyId } });
+      if (!existing) {
+        throw new NotFoundException('Review not found');
+      }
+      const payload = this.asObject(existing.payload);
+      const updated = await client.update({
+        where: { id: reviewId },
+        data: {
+          status: 'RESOLVED',
+          resolvedAt: new Date(),
+          payload: { ...payload, resolution }
+        }
+      });
+      const review = this.mapSyncReviewRow(updated);
+      this.reviews.set(review.id, review);
+      return review;
+    }
+
     const review = this.reviews.get(reviewId);
     if (!review) {
       throw new NotFoundException('Review not found');
@@ -617,15 +678,25 @@ export class SyncService {
     return review;
   }
 
-  listReviews(
+  async listReviews(
     companyId: string,
     filter?: { status?: 'OPEN' | 'RESOLVED'; limit?: number }
-  ): SyncReviewRecord[] {
+  ): Promise<SyncReviewRecord[]> {
     this.ensureCompanyState(companyId);
     const status = filter?.status;
     const limit = Number.isFinite(Number(filter?.limit))
       ? Math.min(Math.max(Number(filter?.limit), 1), 500)
       : 200;
+
+    const client = await this.getSyncReviewClient(companyId);
+    if (client) {
+      const rows = await client.findMany({
+        where: { companyId, ...(status ? { status } : {}) },
+        orderBy: { lastAttemptAt: 'desc' },
+        take: limit
+      });
+      return rows.map((row) => this.mapSyncReviewRow(row));
+    }
 
     return [...this.reviews.values()]
       .filter((review) => review.company_id === companyId)
@@ -826,6 +897,124 @@ export class SyncService {
       return 45;
     }
     return 100;
+  }
+
+  private async loadCustomerIdMap(
+    companyId: string,
+    items: SyncPushRequest['outbox_items']
+  ): Promise<Map<string, string>> {
+    const localIds = new Set<string>();
+    for (const item of items) {
+      const payload = item.payload ?? {};
+      const localId = item.entity === 'customer' && item.action === 'create'
+        ? this.asString(payload.id ?? payload.customer_id ?? payload.customerId)
+        : this.asString(payload.customer_id ?? payload.customerId);
+      if (localId) {
+        localIds.add(localId);
+      }
+    }
+
+    const result = new Map<string, string>();
+    if (localIds.size === 0) {
+      return result;
+    }
+
+    const client = await this.getSyncEntityMapClient(companyId);
+    if (client) {
+      try {
+        const rows = await client.findMany({
+          where: {
+            companyId,
+            entity: 'customer',
+            localId: { in: [...localIds] }
+          },
+          select: { localId: true, serverId: true, payload: true, updatedAt: true }
+        });
+        for (const row of rows) {
+          result.set(String(row.localId), String(row.serverId));
+        }
+      } catch {
+        // The in-memory/current-batch recovery below keeps sync available during datastore incidents.
+      }
+    }
+
+    await this.recoverLegacyCustomerIdMaps(companyId, items, result);
+    return result;
+  }
+
+  private async recoverLegacyCustomerIdMaps(
+    companyId: string,
+    items: SyncPushRequest['outbox_items'],
+    customerIdMap: Map<string, string>
+  ): Promise<void> {
+    if (!this.masterDataService) {
+      return;
+    }
+    const customerItems = items.filter((item) => item.entity === 'customer' && item.action === 'create');
+    if (customerItems.length === 0) {
+      return;
+    }
+
+    let customers: CustomerRecord[];
+    try {
+      customers = await this.masterDataService.listCustomers({ companyId });
+    } catch {
+      return;
+    }
+    const customersByCode = new Map(
+      customers
+        .filter((customer) => customer.code.trim())
+        .map((customer) => [customer.code.trim().toLowerCase(), customer] as const)
+    );
+
+    for (const item of customerItems) {
+      const payload = item.payload ?? {};
+      const localId = this.asString(payload.id ?? payload.customer_id ?? payload.customerId);
+      const code = this.asString(payload.code)?.toLowerCase();
+      if (!localId || !code || customerIdMap.has(localId)) {
+        continue;
+      }
+      const existing = customersByCode.get(code);
+      if (!existing) {
+        continue;
+      }
+      customerIdMap.set(localId, existing.id);
+      await this.persistCustomerIdMap(companyId, localId, existing);
+    }
+  }
+
+  private async persistCustomerIdMap(
+    companyId: string,
+    localId: string,
+    customer: CustomerRecord
+  ): Promise<void> {
+    if (!localId || localId === customer.id) {
+      return;
+    }
+    const client = await this.getSyncEntityMapClient(companyId);
+    if (!client?.upsert) {
+      return;
+    }
+    try {
+      await client.upsert({
+        where: {
+          companyId_entity_localId: { companyId, entity: 'customer', localId }
+        },
+        create: {
+          companyId,
+          entity: 'customer',
+          localId,
+          serverId: customer.id,
+          payload: customer
+        },
+        update: {
+          serverId: customer.id,
+          payload: customer
+        }
+      });
+    } catch {
+      // The current push still carries the mapping; a later retry can persist it.
+    }
   }
 
   private remapCustomerReferencesInPayload(
@@ -3572,14 +3761,52 @@ export class SyncService {
     return { ok: true };
   }
 
-  private createReview(
+  private async createReview(
     companyId: string,
     outboxId: string,
     entity: string,
     reason: string,
     payload: Record<string, unknown>
-  ): string {
-    const reviewId = uuidv4();
+  ): Promise<string> {
+    const attemptedAt = new Date();
+    const client = await this.getSyncReviewClient(companyId);
+    if (client) {
+      try {
+        const row = await client.upsert({
+          where: { companyId_outboxId: { companyId, outboxId } },
+          create: {
+            companyId,
+            outboxId,
+            entity,
+            reason,
+            payload,
+            status: 'OPEN',
+            attemptCount: 1,
+            lastAttemptAt: attemptedAt
+          },
+          update: {
+            entity,
+            reason,
+            payload,
+            status: 'OPEN',
+            resolvedAt: null,
+            attemptCount: { increment: 1 },
+            lastAttemptAt: attemptedAt
+          }
+        });
+        const review = this.mapSyncReviewRow(row);
+        this.removeMemoryReviewsForOutbox(companyId, outboxId);
+        this.reviews.set(review.id, review);
+        return review.id;
+      } catch {
+        // Fall through to the resilient in-memory path if review persistence is unavailable.
+      }
+    }
+
+    const existing = [...this.reviews.values()].find(
+      (review) => review.company_id === companyId && review.outbox_id === outboxId
+    );
+    const reviewId = existing?.id ?? uuidv4();
     const review: SyncReviewRecord = {
       id: reviewId,
       company_id: companyId,
@@ -3588,10 +3815,156 @@ export class SyncService {
       reason,
       payload,
       status: 'OPEN',
-      created_at: new Date().toISOString()
+      attempt_count: (existing?.attempt_count ?? 0) + 1,
+      last_attempt_at: attemptedAt.toISOString(),
+      created_at: existing?.created_at ?? attemptedAt.toISOString()
     };
+    this.removeMemoryReviewsForOutbox(companyId, outboxId);
     this.reviews.set(reviewId, review);
     return reviewId;
+  }
+
+  private removeMemoryReviewsForOutbox(companyId: string, outboxId: string): void {
+    for (const [id, review] of this.reviews.entries()) {
+      if (review.company_id === companyId && review.outbox_id === outboxId) {
+        this.reviews.delete(id);
+      }
+    }
+  }
+
+  private async closeReviewForAcceptedOutbox(companyId: string, outboxId: string): Promise<void> {
+    const resolvedAt = new Date();
+    const client = await this.getSyncReviewClient(companyId);
+    if (client) {
+      try {
+        const existing = await client.findFirst({
+          where: { companyId, outboxId, status: 'OPEN' }
+        });
+        if (existing) {
+          const updated = await client.update({
+            where: { id: String(existing.id) },
+            data: {
+              status: 'RESOLVED',
+              resolvedAt,
+              payload: {
+                ...this.asObject(existing.payload),
+                resolution: 'Automatically closed after successful sync'
+              }
+            }
+          });
+          const review = this.mapSyncReviewRow(updated);
+          this.reviews.set(review.id, review);
+        }
+        return;
+      } catch {
+        // Fall back to the in-memory state below.
+      }
+    }
+
+    for (const review of this.reviews.values()) {
+      if (review.company_id !== companyId || review.outbox_id !== outboxId || review.status !== 'OPEN') {
+        continue;
+      }
+      review.status = 'RESOLVED';
+      review.resolved_at = resolvedAt.toISOString();
+      review.payload = {
+        ...review.payload,
+        resolution: 'Automatically closed after successful sync'
+      };
+    }
+  }
+
+  private mapSyncReviewRow(row: SyncReviewPersistenceRow): SyncReviewRecord {
+    const toIso = (value: unknown): string => {
+      const date = value instanceof Date ? value : new Date(String(value));
+      return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
+    };
+    const status = String(row.status).toUpperCase() === 'RESOLVED' ? 'RESOLVED' : 'OPEN';
+    return {
+      id: String(row.id),
+      company_id: String(row.companyId),
+      outbox_id: String(row.outboxId),
+      entity: String(row.entity),
+      reason: String(row.reason),
+      payload: this.asObject(row.payload),
+      status,
+      attempt_count: Number(row.attemptCount ?? 1),
+      last_attempt_at: toIso(row.lastAttemptAt ?? row.createdAt),
+      created_at: toIso(row.createdAt),
+      ...(row.resolvedAt ? { resolved_at: toIso(row.resolvedAt) } : {})
+    };
+  }
+
+  private async collectCustomerMappingPullChanges(
+    companyId: string
+  ): Promise<SyncPullResponse['changes']> {
+    const client = await this.getSyncEntityMapClient(companyId);
+    if (!client) {
+      return [];
+    }
+    try {
+      const rows = await client.findMany({
+        where: { companyId, entity: 'customer' },
+        select: { localId: true, serverId: true, payload: true, updatedAt: true }
+      });
+      return rows.map((row) => ({
+        entity: 'customer',
+        action: 'create',
+        payload: {
+          id: String(row.localId),
+          customer_id: String(row.localId),
+          server_customer_result: {
+            ...this.asObject(row.payload),
+            id: String(row.serverId)
+          }
+        },
+        updated_at: row.updatedAt instanceof Date
+          ? row.updatedAt.toISOString()
+          : new Date(String(row.updatedAt)).toISOString()
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  private async getSyncReviewClient(companyId: string): Promise<SyncReviewPersistenceClient | null> {
+    if (!this.tenantRouter) {
+      return null;
+    }
+    try {
+      const binding = await this.tenantRouter.forCompany(companyId);
+      const delegate = (binding.client as unknown as { syncReview?: Partial<SyncReviewPersistenceClient> }).syncReview;
+      if (
+        !delegate ||
+        typeof delegate.upsert !== 'function' ||
+        typeof delegate.findFirst !== 'function' ||
+        typeof delegate.findMany !== 'function' ||
+        typeof delegate.update !== 'function'
+      ) {
+        return null;
+      }
+      return delegate as SyncReviewPersistenceClient;
+    } catch {
+      return null;
+    }
+  }
+
+  private async getSyncEntityMapClient(companyId: string): Promise<SyncEntityMapPersistenceClient | null> {
+    if (!this.tenantRouter) {
+      return null;
+    }
+    try {
+      const binding = await this.tenantRouter.forCompany(companyId);
+      const delegate = (binding.client as unknown as {
+        syncEntityMap?: Partial<SyncEntityMapPersistenceClient>;
+      }).syncEntityMap;
+      if (!delegate || typeof delegate.findMany !== 'function') {
+        return null;
+      }
+      return delegate as SyncEntityMapPersistenceClient;
+    } catch {
+      return null;
+    }
   }
 
   private async collectCustomerPaymentPullChanges(
@@ -4606,6 +4979,12 @@ export class SyncService {
     return normalized.length > 0 ? normalized : undefined;
   }
 
+  private asObject(value: unknown): Record<string, unknown> {
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  }
+
   private asNumber(value: unknown): number {
     if (typeof value === 'number') {
       return Number.isFinite(value) ? value : 0;
@@ -5058,6 +5437,7 @@ export class SyncService {
       reason.startsWith('Insufficient stock for ') ||
       reason.startsWith('Insufficient EMPTY stock for ') ||
       reason.startsWith('Insufficient FULL stock for ') ||
+      /^Customer .+ not found$/.test(reason) ||
       reason === 'Shift must be OPEN before close action' ||
       /^Shift .+ (?:not found|is not OPEN)$/.test(reason) ||
       /^Sale line .+ does not belong to this sale$/.test(reason) ||

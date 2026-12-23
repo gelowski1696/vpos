@@ -14,6 +14,8 @@ type SyncReviewRow = {
   reason: string;
   payload: Record<string, unknown>;
   status: 'OPEN' | 'RESOLVED';
+  attempt_count?: number;
+  last_attempt_at?: string;
   created_at: string;
   resolved_at?: string;
 };
@@ -41,6 +43,9 @@ type TransferLifecycleRow = {
 const STALE_TRANSFER_MINUTES = 120;
 
 function extractTransferIdFromReview(row: SyncReviewRow): string | null {
+  if (row.entity.trim().toLowerCase() !== 'transfer') {
+    return null;
+  }
   const payload = (row.payload ?? {}) as Record<string, unknown>;
   const candidates = [
     payload.transfer_id,
@@ -86,7 +91,7 @@ export default function SyncReviewsPage(): React.JSX.Element {
   const [quickFilter, setQuickFilter] = useState<ReviewQuickFilter>('ALL');
   const [transferDrillFilter, setTransferDrillFilter] = useState<TransferDrillFilter>('NONE');
   const [selected, setSelected] = useState<SyncReviewRow | null>(null);
-  const [resolution, setResolution] = useState('manual review completed');
+  const [resolution, setResolution] = useState('acknowledged after investigation');
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [staleCreatedTransfers, setStaleCreatedTransfers] = useState<TransferLifecycleRow[]>([]);
   const [staleApprovedTransfers, setStaleApprovedTransfers] = useState<TransferLifecycleRow[]>([]);
@@ -194,9 +199,9 @@ export default function SyncReviewsPage(): React.JSX.Element {
   const resolveReview = async (row: SyncReviewRow): Promise<void> => {
     const text = resolution.trim();
     if (!text) {
-      const message = 'Resolution note is required.';
+      const message = 'Acknowledgement note is required.';
       setError(message);
-      toastInfo('Resolution note required', { description: message });
+      toastInfo('Acknowledgement note required', { description: message });
       return;
     }
     setResolvingId(row.id);
@@ -226,7 +231,7 @@ export default function SyncReviewsPage(): React.JSX.Element {
           payload: { ...row.payload, resolution: text }
         });
       }
-      toastSuccess('Sync review resolved', { description: row.id });
+      toastSuccess('Sync review acknowledged', { description: row.id });
     } catch (resolveError) {
       const message = resolveError instanceof Error ? resolveError.message : 'Failed to resolve review';
       setError(message);
@@ -239,9 +244,9 @@ export default function SyncReviewsPage(): React.JSX.Element {
   return (
     <main>
       <h1 className="text-2xl font-bold text-brandPrimary">Sync Reviews</h1>
-      <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-        Review rejected sync records, inspect payloads, and resolve conflicts with audit trail.
-      </p>
+        <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+          Review rejected sync records and inspect their payloads. Acknowledging does not repair or retry the desktop transaction.
+        </p>
 
       <section className="mt-4 grid gap-3 sm:grid-cols-3">
         <article className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900/60">
@@ -421,7 +426,8 @@ export default function SyncReviewsPage(): React.JSX.Element {
           <table className="w-full min-w-[1100px] text-sm">
             <thead className="text-left text-xs uppercase text-slate-500 dark:text-slate-400">
               <tr>
-                <th className="pb-2 pr-3">Created</th>
+                  <th className="pb-2 pr-3">Last Attempt</th>
+                  <th className="pb-2 pr-3">Attempts</th>
                 <th className="pb-2 pr-3">Status</th>
                 <th className="pb-2 pr-3">Entity</th>
                 <th className="pb-2 pr-3">Outbox ID</th>
@@ -433,7 +439,8 @@ export default function SyncReviewsPage(): React.JSX.Element {
             <tbody>
               {paginatedReviewRows.pageRows.map((row) => (
                 <tr className="border-t border-slate-100 dark:border-slate-700" key={row.id}>
-                  <td className="py-2 pr-3 text-slate-700 dark:text-slate-200">{row.created_at}</td>
+                  <td className="py-2 pr-3 text-slate-700 dark:text-slate-200">{row.last_attempt_at ?? row.created_at}</td>
+                  <td className="py-2 pr-3 text-slate-700 dark:text-slate-200">{row.attempt_count ?? 1}</td>
                   <td className="py-2 pr-3">
                     <span
                       className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
@@ -477,7 +484,7 @@ export default function SyncReviewsPage(): React.JSX.Element {
                           onClick={() => void resolveReview(row)}
                           type="button"
                         >
-                          {resolvingId === row.id ? 'Resolving...' : 'Resolve'}
+                          {resolvingId === row.id ? 'Acknowledging...' : 'Acknowledge'}
                         </button>
                       ) : (
                         <span className="text-xs text-slate-500 dark:text-slate-400">Resolved</span>
@@ -488,7 +495,7 @@ export default function SyncReviewsPage(): React.JSX.Element {
               ))}
               {filteredRows.length === 0 ? (
                 <tr>
-                  <td className="py-3 text-slate-500 dark:text-slate-400" colSpan={7}>
+                    <td className="py-3 text-slate-500 dark:text-slate-400" colSpan={8}>
                     No rejected sync records for this filter. Successful syncs do not create review rows.
                   </td>
                 </tr>
@@ -523,7 +530,9 @@ export default function SyncReviewsPage(): React.JSX.Element {
                   {row.status}
                 </span>
               </div>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{row.created_at}</p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Last attempt: {row.last_attempt_at ?? row.created_at} · Attempts: {row.attempt_count ?? 1}
+              </p>
               <p className="mt-2 text-xs text-slate-700 dark:text-slate-200">{row.reason}</p>
               <p className="mt-1 font-mono text-[10px] text-slate-500 dark:text-slate-400">{row.outbox_id}</p>
               <div className="mt-3 flex gap-2">
@@ -552,7 +561,7 @@ export default function SyncReviewsPage(): React.JSX.Element {
                     onClick={() => void resolveReview(row)}
                     type="button"
                   >
-                    {resolvingId === row.id ? 'Resolving...' : 'Resolve'}
+                    {resolvingId === row.id ? 'Acknowledging...' : 'Acknowledge'}
                   </button>
                 ) : null}
               </div>
@@ -583,7 +592,7 @@ export default function SyncReviewsPage(): React.JSX.Element {
 
             <div className="mt-3 grid gap-3 md:grid-cols-2">
               <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Resolution Note
+                Acknowledgement Note
                 <input
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-800 outline-none focus:border-brandPrimary dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   onChange={(event) => setResolution(event.target.value)}
@@ -598,7 +607,7 @@ export default function SyncReviewsPage(): React.JSX.Element {
                     onClick={() => void resolveReview(selected)}
                     type="button"
                   >
-                    {resolvingId === selected.id ? 'Resolving...' : 'Resolve This Review'}
+                    {resolvingId === selected.id ? 'Acknowledging...' : 'Acknowledge This Review'}
                   </button>
                 ) : (
                   <span className="text-xs text-slate-500 dark:text-slate-400">This review is already resolved.</span>

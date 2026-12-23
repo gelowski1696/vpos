@@ -396,12 +396,15 @@ export class DesktopSyncService {
     }
 
     const outboxRows = await this.ports.repository.listOutboxItems();
-    const existingLocalCustomerIds = new Set<string>();
+    const existingCustomerOutboxByLocalId = new Map<string, OutboxItem>();
     for (const row of outboxRows) {
       if (row.entity !== 'customer' || row.action !== 'create') {
         continue;
       }
-      existingLocalCustomerIds.add(row.id.replace(/^outbox-customer-/, '').trim());
+      const outboxLocalId = row.id.replace(/^outbox-customer-/, '').trim();
+      if (outboxLocalId) {
+        existingCustomerOutboxByLocalId.set(outboxLocalId, row);
+      }
       const payload = (row.payload ?? {}) as Record<string, unknown>;
       const localCustomerId =
         typeof payload.id === 'string'
@@ -412,7 +415,7 @@ export class DesktopSyncService {
               ? payload.customerId.trim()
               : '';
       if (localCustomerId) {
-        existingLocalCustomerIds.add(localCustomerId);
+        existingCustomerOutboxByLocalId.set(localCustomerId, row);
       }
     }
 
@@ -430,7 +433,17 @@ export class DesktopSyncService {
         typeof payload.id === 'string' && payload.id.trim()
           ? payload.id.trim()
           : row.recordId.trim();
-      if (!localCustomerId || existingLocalCustomerIds.has(localCustomerId)) {
+      if (!localCustomerId) {
+        continue;
+      }
+      const existingOutbox = existingCustomerOutboxByLocalId.get(localCustomerId);
+      if (existingOutbox) {
+        if (existingOutbox.status === 'synced') {
+          await this.ports.repository.markOutboxStatus(
+            existingOutbox.id,
+            'pending' as OutboxItem['status']
+          );
+        }
         continue;
       }
       await this.ports.repository.enqueueOutboxItem({
@@ -997,6 +1010,7 @@ export class DesktopSyncService {
 
         let acceptedCount = 0;
         let rejectedCount = 0;
+        const rejectedReasons: string[] = [];
         if (pending.length > 0) {
           const pushRequest = buildDesktopSyncPushRequest(deviceId, pending, lastPullToken);
           const pushResult = await transport.push(pushRequest);
@@ -1021,6 +1035,9 @@ export class DesktopSyncService {
             }
           }
           for (const rejected of pushResult.rejected) {
+            if (rejected.reason.trim()) {
+              rejectedReasons.push(rejected.reason.trim());
+            }
             await this.ports.repository.incrementOutboxRetry(rejected.id, rejected.reason);
             const rejectedRow = pending.find((row) => row.id === rejected.id);
             if (rejectedRow) {
@@ -1049,10 +1066,18 @@ export class DesktopSyncService {
         });
         const needsReviewCount = quarantinedCount + rejectedCount;
         const remainingRows = await this.ports.repository.listOutboxItems();
+        const quarantinedReasons = rows
+          .filter((row) => isInsufficientPettyCashBalanceFailure(row) && !repairedPettyCashIds.has(row.id))
+          .map((row) => row.last_error?.trim() ?? '')
+          .filter(Boolean);
+        const uniqueReviewReasons = [...new Set([...rejectedReasons, ...quarantinedReasons])];
+        const reasonSummary = uniqueReviewReasons.length > 0
+          ? ` ${uniqueReviewReasons.slice(0, 3).join(' | ')}`
+          : '';
         return {
-          ok: quarantinedCount === 0,
+          ok: needsReviewCount === 0,
           message: needsReviewCount > 0
-            ? `Sync completed without blocking other work. ${acceptedCount} ${acceptedCount === 1 ? 'item was' : 'items were'} synced; ${needsReviewCount} ${needsReviewCount === 1 ? 'item needs' : 'items need'} review. Add shift cash before retrying a rejected petty cash OUT.`
+            ? `Sync needs attention. ${acceptedCount} ${acceptedCount === 1 ? 'item was' : 'items were'} synced; ${needsReviewCount} ${needsReviewCount === 1 ? 'item needs' : 'items need'} review.${reasonSummary} Correct the issue, then sync again.`
             : pending.length > 0
               ? `Sync finished. ${acceptedCount} queued desktop ${acceptedCount === 1 ? 'item was' : 'items were'} synced.`
               : 'Initial sync check finished successfully.',

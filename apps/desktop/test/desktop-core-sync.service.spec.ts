@@ -18,6 +18,70 @@ function jsonResponse(body: unknown): Response {
 }
 
 describe('DesktopSyncService shared ports', () => {
+  it('requeues a synced customer outbox row while its cached customer is still local-only', async () => {
+    const localCustomerId = 'customer-local-recovery';
+    const createdAt = '2026-12-23T00:00:00.000Z';
+    let outbox: OutboxItem[] = [{
+      id: `outbox-customer-${localCustomerId}`,
+      entity: 'customer',
+      action: 'create',
+      payload: { id: localCustomerId, code: 'OFFLINE-RECOVERY', name: 'Recovery Customer' },
+      idempotency_key: `idem-customer-${localCustomerId}`,
+      created_at: createdAt,
+      updated_at: createdAt,
+      status: 'synced',
+      retry_count: 0,
+      last_error: null
+    }];
+    const service = new DesktopSyncService({
+      repository: {
+        listMasterData: async () => [{
+          entity: 'customer',
+          recordId: localCustomerId,
+          payload: JSON.stringify({
+            id: localCustomerId,
+            code: 'OFFLINE-RECOVERY',
+            name: 'Recovery Customer',
+            is_local_only: true
+          }),
+          updatedAt: createdAt
+        }],
+        replaceMasterDataEntity: async () => undefined,
+        upsertMasterDataRows: async () => undefined,
+        listOutboxItems: async () => outbox,
+        enqueueOutboxItem: async () => undefined,
+        markOutboxStatus: async (id, status, lastError = null) => {
+          outbox = outbox.map((row) => row.id === id ? { ...row, status, last_error: lastError } : row);
+        },
+        incrementOutboxRetry: async () => undefined,
+        updateOutboxPayload: async () => undefined,
+        listSales: async () => [],
+        saveSale: async () => undefined
+      },
+      auth: { authorizedFetch: jest.fn() },
+      settings: { saveState: async (state) => state },
+      subscriptionPolicy: {
+        applyRemotePayload: async () => undefined,
+        isSubscriptionEndedError: () => false,
+        evaluate: async () => ({
+          status: 'ACTIVE', mode: 'FULL_ACCESS', withinGrace: false,
+          canCreateTransactions: true, canSyncPush: true, canSyncPull: true,
+          reason: 'Subscription active'
+        })
+      },
+      transfer: { updateTransferSyncStatus: async () => undefined },
+      shift: { updateShiftSyncStatus: async () => undefined, updateShiftCashSyncStatus: async () => undefined },
+      delivery: { updateDeliverySyncStatus: async () => undefined, updateDispatchSyncStatus: async () => undefined },
+      purchaseOrder: { updatePurchaseOrderSyncStatus: async () => undefined },
+      expense: { updateExpenseSyncStatus: async () => undefined }
+    });
+
+    await (service as unknown as { ensureOfflineCustomerOutboxRows: () => Promise<void> })
+      .ensureOfflineCustomerOutboxRows();
+
+    expect(outbox[0].status).toBe('pending');
+  });
+
   it('runs pull-only synchronization and persists the next pull token', async () => {
     const savedStates: DesktopAppState[] = [];
     const authorizedFetch = jest.fn(async (state: DesktopAppState, input: string) => ({
@@ -260,7 +324,8 @@ describe('DesktopSyncService shared ports', () => {
 
     const firstRun = await new DesktopSyncService(ports).runSync(savedState, 'desktop-restart');
 
-    expect(firstRun.ok).toBe(true);
+    expect(firstRun.ok).toBe(false);
+    expect(firstRun.message).toContain('Customer not synchronized yet.');
     expect(masterData.filter((row) => row.entity === 'customer').map((row) => row.recordId)).toEqual([serverCustomerId]);
     expect(JSON.parse(masterData.find((row) => row.recordId === serverCustomerId)?.payload ?? '{}')).toMatchObject({
       id: serverCustomerId,
